@@ -1,99 +1,161 @@
 package gosqlite
 
 import (
-	"fmt"
+	"context"
+	"database/sql"
 	"reflect"
 )
 
-type RegisteredStructField struct {
-	Opts         SQLTagOpts
-	RealName     string
-	Type         reflect.Type
-	Index        []int
-	InternalType TypeRepresentation
+// Driver owns the SQLite connection pool used by tables.
+type Driver struct {
+	db *sql.DB
 }
 
-type RegisteredStruct[T any] struct {
-	driver                                                                            *Driver
-	Name                                                                              string
-	Type                                                                              reflect.Type
-	Fields                                                                            []RegisteredStructField
-	createTableSQL, insertSQL, selectSQL, updateSQL, deleteSQL, listSQL, selectAllSQL string
-	PrimaryKeyField                                                                   RegisteredStructField
-	insertOrdered, nonInsertionOrdered                                                []RegisteredStructField
+// Tx represents a database transaction.
+type Tx struct {
+	driver *Driver
+	tx     *sql.Tx
 }
 
-type TypeRepresentation uint8
-
-const (
-	TypeRepInt TypeRepresentation = iota
-	TypeRepUint
-	TypeRepString
-	TypeRepBool
-	TypeRepArrayBlob
-	TypeRepStructBlob
-	TypeRepFloat
-	TypeRepMapBlob
-	TypeRepPointer
-	TypeRepTime
-)
-
-func typeNameString(t TypeRepresentation) string {
-	switch t {
-	case TypeRepInt:
-		return "INTEGER"
-	case TypeRepUint:
-		return "INTEGER UNSIGNED"
-	case TypeRepString:
-		return "TEXT"
-	case TypeRepBool:
-		return "BOOLEAN"
-	case TypeRepArrayBlob, TypeRepMapBlob, TypeRepStructBlob, TypeRepPointer:
-		return "BLOB"
-	case TypeRepFloat:
-		return "FLOAT"
-	case TypeRepTime:
-		return "DATETIME"
-	default:
-		return "UNKNOWN"
-	}
+// Table maps a Go struct type to a SQLite table.
+type Table[T any] struct {
+	driver *Driver
+	name   string
+	typeOf reflect.Type
+	fields []tableField
+	byName map[string]int
+	key    int
 }
 
-var (
-	ErrDatabaseInitialized    = fmt.Errorf("database already initialized")
-	ErrDatabaseNotInitialized = fmt.Errorf("database not initialized")
-)
-
-type SQLOperator string
-
-const (
-	OpEqual              SQLOperator = "="
-	OpNotEqual           SQLOperator = "!="
-	OpGreaterThan        SQLOperator = ">"
-	OpLessThan           SQLOperator = "<"
-	OpGreaterThanOrEqual SQLOperator = ">="
-	OpLessThanOrEqual    SQLOperator = "<="
-	OpLike               SQLOperator = "LIKE"
-	OpIn                 SQLOperator = "IN"
-	OpNotIn              SQLOperator = "NOT IN"
-	OpIsNull             SQLOperator = "IS NULL"
-	OpIsNotNull          SQLOperator = "IS NOT NULL"
-)
-
-type Filter struct {
-	args                                     []any
-	whereTokens                              []string
-	orderByClause, limitClause, offsetClause string
-	lastWasJoiner                            bool
+// AliasedTable gives a table occurrence a distinct name in a joined query.
+type AliasedTable[T any] struct {
+	table *Table[T]
+	alias string
+	err   error
 }
 
-type UpdateAssignment struct {
-	clause string
-	args   []any
+type tableField struct {
+	name       string
+	index      []int
+	typeOf     reflect.Type
+	primary    bool
+	autoIncr   bool
+	unique     bool
+	notNull    bool
+	foreignKey *foreignKeyRef
 }
 
-type ReturnedValues map[string]any
+type foreignKeyRef struct {
+	tableName  string
+	columnName string
+	onDelete   string
+}
 
-func (o SQLTagOpts) HasForeignKey() bool {
-	return o.ForeignKey != nil
+type tableDetails struct {
+	driver    *Driver
+	identity  any
+	name      string
+	alias     string
+	qualifier string
+	typeOf    reflect.Type
+	fields    []tableField
+	key       int
+	err       error
+}
+
+type joinSource interface {
+	joinDetails() *tableDetails
+}
+
+// Column identifies a column on a typed table.
+type Column[T any] struct {
+	table     *Table[T]
+	index     int
+	qualifier string
+	identity  any
+}
+
+// Condition describes a parameterized SQL predicate.
+type Condition struct {
+	column          columnRef
+	operator        string
+	value           any
+	conditions      []Condition
+	logicalOperator string
+}
+
+type columnRef interface {
+	columnDetails() (tableName string, field tableField, err error)
+	tableIdentity() any
+}
+
+// JoinCondition compares columns belonging to two tables.
+type JoinCondition struct {
+	left  columnRef
+	right columnRef
+}
+
+type joinedSource struct {
+	table *tableDetails
+	left  bool
+}
+
+// SelectQuery builds a SELECT query for one table.
+type SelectQuery[T any] struct {
+	table      *Table[T]
+	tx         *Tx
+	conditions []Condition
+	ordering   []Order
+	limit      int
+	hasLimit   bool
+}
+
+// JoinedQuery selects joined tables into a caller-defined struct.
+type JoinedQuery[T any] struct {
+	sources    []joinedSource
+	joins      []joinClause
+	conditions []Condition
+	ordering   []Order
+	tx         *Tx
+	limit      int
+	hasLimit   bool
+	err        error
+}
+
+type joinClause struct {
+	source    *tableDetails
+	condition JoinCondition
+	left      bool
+}
+
+// UpdateQuery builds an UPDATE statement for one table.
+type UpdateQuery[T any] struct {
+	table       *Table[T]
+	tx          *Tx
+	conditions  []Condition
+	assignments []assignment
+}
+
+// DeleteQuery builds a DELETE statement for one table.
+type DeleteQuery[T any] struct {
+	table      *Table[T]
+	tx         *Tx
+	conditions []Condition
+}
+
+type assignment struct {
+	column columnRef
+	value  any
+}
+
+// Order describes a column sort direction.
+type Order struct {
+	column columnRef
+	asc    bool
+}
+
+type queryRunner interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }

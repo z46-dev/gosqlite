@@ -1,2 +1,7 @@
 *.db
-.cache
+*.cache
+*.wal
+
+archive/
+.codex/
+graphify-out/

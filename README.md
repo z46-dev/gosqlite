@@ -1,90 +1,212 @@
-# gosqlite package
+# gosqlite
 
-When I make some of my projects, I use a SQLite database. I realized I ended up writing very similar code for each project to connect to the database, execute queries, and handle results. To avoid this repetition, I created the `gosqlite` package. It utilizes go's `reflect` package to handle different types of structs to create tables, and execute a basic insert, select, update, delete, and list operations.
+`gosqlite` turns Go structs into optimized, safe, easy-to-use SQLite databases. Define your data as structs, then work with it through a clear Go API that generates parameterized SQL.
 
-# Usage
+## Example API shape
 
-To use the `gosqlite` package, you need to import it in your Go project. Here's a basic example of how to use it:
+The driver, typed tables, inserts, selects, updates, deletes, transactions, foreign keys, and inner/left joins are implemented.
 
-```go
-import "github.com/z46-dev/gosqlite"
-```
-
-Now, let's create a struct that represents a table in the database. This package uses custom struct tags to define table structure, and its fields. Here's an example of a struct that represents a `User` table:
+Open a driver, then derive typed tables from it:
 
 ```go
-type User struct {
-    Username string     `gosqlite:"username,primary,unique"`
-    Password string     `gosqlite:"password"`
-    Email    string     `gosqlite:"email,unique"`
-    CreatedAt time.Time `gosqlite:"creation"`
-}
-```
-
-Foreign keys are declared in the same tag with `fkey:StructGoName.SQLiteFieldName`. Add `ondelete:cascade` to opt into cascading child deletes:
-
-```go
-type Team struct {
-    ID int `gosqlite:"id,primary,increment"`
-}
-
-type Player struct {
-    ID     int `gosqlite:"id,primary,increment"`
-    TeamID int `gosqlite:"team_id,fkey:Team.id"`
-}
-
-type Match struct {
-    ID     int `gosqlite:"id,primary,increment"`
-    TeamID int `gosqlite:"team_id,fkey:Team.id,ondelete:cascade"`
-}
-```
-
-Without `ondelete:cascade`, deleting a parent row while children still reference it will fail under SQLite foreign key enforcement.
-
-Now, we should register this struct to set up the database tables:
-
-```go
-func main() {
-    var (
-        handle *gosqlite.RegisteredStruct[User]
-        err    error
-    )
-
-    if err = gosqlite.Begin(":memory:"); err != nil {
-        panic(err)
-    }
-
-    if handle, err = gosqlite.Register(User{}); err != nil {
-        panic(err)
-    }
-}
-```
-
-You can now call functions on the `handle` to perform database operations.
-
-`time.Time` fields are stored as SQL `DATETIME` values, and `time.Duration` fields are stored as SQL `INTEGER` nanoseconds, so both can be filtered and ordered directly in SQL.
-
-For larger tables, filters can also be used for efficient row counts and pruning the oldest rows without loading full records:
-
-```go
-total, err := handle.Count()
-if err != nil {
-    panic(err)
-}
-
-deleted, err := handle.DeleteWithFilter(
-    gosqlite.NewFilter().
-        Ordering(handle.FieldByGoName("CreatedAt"), true).
-        Limit(100),
+var (
+    driver *gosqlite.Driver
+    err  error
 )
-if err != nil {
-    panic(err)
+
+if driver, err = gosqlite.Open("app.db"); err != nil {
+	return
 }
 
-_ = total
-_ = deleted
+defer driver.Close()
+
+type User struct {
+	ID    int64  `gosqlite:"id,pKey,autoIncr"`
+	Name  string `gosqlite:"name,notNull"`
+	Email string `gosqlite:"email,unique"`
+}
+
+type Order struct {
+	ID     int64   `gosqlite:"id,pKey,autoIncr"`
+	UserID int64   `gosqlite:"user_id,fKey:User.id,onDelete:cascade"`
+	Total  float64 `gosqlite:"total,notNull"`
+}
+
+var (
+    users *gosqlite.Table[User]
+    orders *gosqlite.Table[Order]
+)
+
+if users, err = gosqlite.CreateTable[User](ctx, driver); err != nil {
+    return
+}
+
+if orders, err = gosqlite.CreateTable[Order](ctx, driver); err != nil {
+    return
+}
 ```
 
-## Contributing
+`fKey:User.id` references the `id` SQL column on the `User` table; optional `onDelete` actions are `cascade`, `restrict`, `setNull`, `setDefault`, and `noAction`.
 
-This was thrown together in a few hours, so there are likely many improvements that can be made. If you have suggestions or improvements, feel free to open an issue or submit a pull request. I would love to see this package grow.
+`CreateTable` uses its context for table creation and checks that an existing table matches the columns and constraints described by the struct.
+
+Query a table with conditions and bound values:
+
+```go
+var (
+    recentUsers []*User
+    nameColumn, idColumn gosqlite.Column[User]
+)
+
+if nameColumn, err = users.Column("Name"); err != nil {
+	return
+}
+
+if idColumn, err = users.Column("ID"); err != nil {
+	return
+}
+
+if recentUsers, err = users.Select().Where(nameColumn.Eq("Ada")).OrderBy(idColumn.Asc()).Limit(20).All(ctx); err != nil {
+    return
+}
+```
+
+Compose operations across tables:
+
+```go
+type UserWithOrder struct {
+    User *User
+    Order *Order
+}
+
+var (
+    rows []*UserWithOrder
+    userIDColumn, orderUserIDColumn gosqlite.Column[User]
+    orderTotalColumn gosqlite.Column[Order]
+)
+
+if userIDColumn, err = users.Column("ID"); err != nil {
+    return
+}
+
+if orderUserIDColumn, err = orders.Column("UserID"); err != nil {
+    return
+}
+
+if orderTotalColumn, err = orders.Column("Total"); err != nil {
+    return
+}
+
+if rows, err = gosqlite.Select[UserWithOrder](users).
+    Join(orders, gosqlite.On(userIDColumn, orderUserIDColumn)).
+    Where(orderTotalColumn.GreaterThan(100)).All(ctx); err != nil {
+    return
+}
+```
+
+The result struct can contain a field for each joined table, named after its Go type; use pointers for tables added with `LeftJoin` so missing rows are represented by `nil`. `gosqlite.On` compares columns in the join condition, and you can chain joins across any number of distinct tables.
+
+Given an `employeeTable`, alias table occurrences to join a table to itself or use the same table more than once. Map each alias to an exported result field with a matching `gosqlite` tag:
+
+```go
+type EmployeeHierarchy struct {
+	Employee *Employee `gosqlite:"employee"`
+	Manager  *Employee `gosqlite:"manager"`
+}
+
+var (
+	employees         *gosqlite.AliasedTable[Employee]
+	managers          *gosqlite.AliasedTable[Employee]
+	employeeManagerID gosqlite.Column[Employee]
+	managerID         gosqlite.Column[Employee]
+	hierarchy         []*EmployeeHierarchy
+	err               error
+)
+
+employees = employeeTable.As("employee")
+managers = employeeTable.As("manager")
+if employeeManagerID, err = employees.Column("ManagerID"); err != nil {
+	return
+}
+if managerID, err = managers.Column("ID"); err != nil {
+	return
+}
+if hierarchy, err = gosqlite.Select[EmployeeHierarchy](employees).
+	LeftJoin(managers, gosqlite.On(employeeManagerID, managerID)).
+	All(ctx); err != nil {
+	return
+}
+```
+
+Run related changes in a transaction:
+
+```go
+if err = driver.Transaction(ctx, func(tx *gosqlite.Tx) (txerr error) {
+    if txerr = users.Insert(ctx, tx, user); txerr != nil {
+        return
+    }
+
+    txerr = users.Update(tx).Where(idColumn.Eq(user.ID)).Set(nameColumn, "Ada Lovelace").Exec(ctx)
+    return
+}); err != nil {
+    return
+}
+```
+
+## Core features
+
+- **Struct-backed tables:** Map Go structs and fields to SQLite tables and columns.
+- **Safe queries:** Build SQL with bound parameters so values are not concatenated into query strings.
+- **CRUD operations:** Insert, select, update, and delete records through typed table APIs.
+- **Filters and ordering:** Compose grouped `AND`/`OR` conditions, compare values, match ranges and patterns, check `NULL`, use `IN` lists, sort results, and limit rows.
+- **Joins:** Combine tables with inner and left joins, including aliased self joins.
+- **Schema constraints:** Describe primary keys, uniqueness, nullability, and foreign-key references with delete actions.
+- **Transactions:** Group related database operations so they commit or roll back together.
+
+## Supported field types and tags
+
+| Go field type | SQLite type | Notes |
+| --- | --- | --- |
+| `string` | `TEXT` | Named types with this underlying kind are supported. |
+| `bool` | `INTEGER` | Stored as SQLite integer booleans. |
+| `int`, `int8`–`int64` | `INTEGER` | SQLite integers are signed 64-bit values. |
+| `uint`, `uint8`–`uint64` | `INTEGER` | Values above `math.MaxInt64` cannot be stored. |
+| `float32`, `float64` | `REAL` | Named types with these underlying kinds are supported. |
+| Pointer to a supported type | Same as pointed-to type | `nil` stores `NULL`; non-nil stores the pointed-to value. |
+
+Nested pointers, structs, slices, arrays, and maps are unsupported. Non-pointer zero values are stored as SQL values, except a zero auto-increment key is omitted; use a pointer for nullable values and `notNull` for required columns. Reading SQL `NULL` into a non-pointer field returns an error.
+
+| Tag | Effect |
+| --- | --- |
+| First item, such as `name` | Renames the column; an empty item keeps the Go field name. |
+| `-` | Skips the field. |
+| `pKey` | Marks the table's required, single primary-key field. |
+| `autoIncr` | Enables SQLite auto-increment; requires an `int` or `int64` primary key. |
+| `unique` | Adds a unique constraint for the column. |
+| `notNull` | Adds a `NOT NULL` constraint. |
+| `fKey:Type.column` | References the named SQL column on the named Go type's table. |
+| `onDelete:action` | Sets the foreign-key delete action; requires `fKey`. Actions: `cascade`, `restrict`, `setNull`, `setDefault`, `noAction`. |
+
+`CreateTable` checks existing columns, declared SQLite types, primary keys, nullability, unique constraints, foreign keys, and auto-increment. It does not compare unsupported schema details such as defaults, checks, or non-unique indexes.
+
+Conditions can be grouped where they are combined; values stay bound parameters:
+
+```go
+users.Select().Where(
+    nameColumn.Eq("Ada").And(idColumn.Gt(1).Or(idColumn.Lt(1))),
+)
+```
+
+## Planned features
+
+- **Query pagination:** Add offsets to limited queries.
+- **Projections and aggregates:** Select chosen fields and calculate counts, sums, averages, minima, and maxima.
+- **Grouping:** Group results and filter groups with `GROUP BY` and `HAVING`.
+- **Batch writes:** Insert or update multiple records efficiently.
+- **Conflict handling:** Choose explicit behavior when writes encounter constraint conflicts.
+- **Schema migrations:** Evolve tables and indexes safely as applications change.
+- **Indexes and advanced constraints:** Define indexes, composite keys, defaults, and checks.
+- **SQL expressions:** Support arithmetic updates and reusable SQL expressions.
+- **Returning rows:** Retrieve rows affected by insert, update, or delete operations where SQLite supports it.
+- **Raw SQL escape hatch:** Allow custom SQL for advanced cases while keeping parameters bound safely.
+- **SQLite extensions:** Provide access to features such as common table expressions, window functions, and JSON functions.

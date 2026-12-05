@@ -15,35 +15,14 @@ type tableColumnSchema struct {
 	primaryKey int
 }
 
+type schemaQueryer interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
 // validateTableSchema checks an existing SQLite table against supported struct metadata.
-func validateTableSchema[T any](ctx context.Context, conn *sql.Conn, table *Table[T]) (err error) {
-	var (
-		rows    *sql.Rows
-		columns map[string]tableColumnSchema = make(map[string]tableColumnSchema)
-	)
-
-	if rows, err = conn.QueryContext(ctx, "PRAGMA table_info("+quoteIdentifier(table.name)+")"); err != nil {
-		return
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var (
-			sequence     int
-			column       tableColumnSchema
-			defaultValue sql.NullString
-		)
-		if err = rows.Scan(&sequence, &column.name, &column.typeName, &column.notNull, &defaultValue, &column.primaryKey); err != nil {
-			return
-		}
-
-		columns[column.name] = column
-	}
-
-	if err = rows.Err(); err != nil {
-		return
-	}
-	if err = rows.Close(); err != nil {
+func validateTableSchema[T any](ctx context.Context, runner schemaQueryer, table *Table[T]) (err error) {
+	var columns map[string]tableColumnSchema
+	if columns, err = readTableColumns(ctx, runner, table.name); err != nil {
 		return
 	}
 
@@ -96,7 +75,7 @@ func validateTableSchema[T any](ctx context.Context, conn *sql.Conn, table *Tabl
 	}
 
 	var actualUnique map[string]bool
-	if actualUnique, err = readUniqueIndexes(ctx, conn, table.name); err != nil {
+	if actualUnique, err = readUniqueIndexes(ctx, runner, table.name); err != nil {
 		return
 	}
 	if !sameStringSet(expectedUnique, actualUnique) {
@@ -121,7 +100,7 @@ func validateTableSchema[T any](ctx context.Context, conn *sql.Conn, table *Tabl
 		expectedForeignKeys[foreignKeySchemaKey(field.name, field.foreignKey.tableName, field.foreignKey.columnName, "NO ACTION", onDelete, "NONE")] = true
 	}
 
-	if actualForeignKeys, err = readForeignKeys(ctx, conn, table.name); err != nil {
+	if actualForeignKeys, err = readForeignKeys(ctx, runner, table.name); err != nil {
 		return
 	}
 	if !sameStringSet(expectedForeignKeys, actualForeignKeys) {
@@ -136,10 +115,30 @@ func validateTableSchema[T any](ctx context.Context, conn *sql.Conn, table *Tabl
 		}
 	}
 
-	var createSQL string
-	if err = conn.QueryRowContext(ctx, "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", table.name).Scan(&createSQL); err != nil {
+	var createRows *sql.Rows
+	if createRows, err = runner.QueryContext(ctx, "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", table.name); err != nil {
 		return
 	}
+	defer createRows.Close()
+
+	if !createRows.Next() {
+		if err = createRows.Err(); err == nil {
+			err = sql.ErrNoRows
+		}
+		return
+	}
+
+	var createSQL string
+	if err = createRows.Scan(&createSQL); err != nil {
+		return
+	}
+	if err = createRows.Err(); err != nil {
+		return
+	}
+	if err = createRows.Close(); err != nil {
+		return
+	}
+
 	if strings.Contains(strings.ToUpper(createSQL), " AUTOINCREMENT") != expectedAutoIncr {
 		err = fmt.Errorf("existing table %q has a different AUTOINCREMENT setting", table.name)
 		return
@@ -148,11 +147,37 @@ func validateTableSchema[T any](ctx context.Context, conn *sql.Conn, table *Tabl
 	return
 }
 
-func readUniqueIndexes(ctx context.Context, conn *sql.Conn, tableName string) (indexes map[string]bool, err error) {
+func readTableColumns(ctx context.Context, runner schemaQueryer, tableName string) (columns map[string]tableColumnSchema, err error) {
+	columns = make(map[string]tableColumnSchema)
+
+	var rows *sql.Rows
+	if rows, err = runner.QueryContext(ctx, "PRAGMA table_info("+quoteIdentifier(tableName)+")"); err != nil {
+		return
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			sequence     int
+			column       tableColumnSchema
+			defaultValue sql.NullString
+		)
+		if err = rows.Scan(&sequence, &column.name, &column.typeName, &column.notNull, &defaultValue, &column.primaryKey); err != nil {
+			return
+		}
+
+		columns[column.name] = column
+	}
+
+	err = rows.Err()
+	return
+}
+
+func readUniqueIndexes(ctx context.Context, runner schemaQueryer, tableName string) (indexes map[string]bool, err error) {
 	indexes = make(map[string]bool)
 
 	var rows *sql.Rows
-	if rows, err = conn.QueryContext(ctx, "PRAGMA index_list("+quoteIdentifier(tableName)+")"); err != nil {
+	if rows, err = runner.QueryContext(ctx, "PRAGMA index_list("+quoteIdentifier(tableName)+")"); err != nil {
 		return
 	}
 
@@ -191,7 +216,7 @@ func readUniqueIndexes(ctx context.Context, conn *sql.Conn, tableName string) (i
 
 	for _, index := range indexNames {
 		var indexRows *sql.Rows
-		if indexRows, err = conn.QueryContext(ctx, "PRAGMA index_info("+quoteIdentifier(index.name)+")"); err != nil {
+		if indexRows, err = runner.QueryContext(ctx, "PRAGMA index_info("+quoteIdentifier(index.name)+")"); err != nil {
 			return
 		}
 
@@ -232,11 +257,11 @@ func readUniqueIndexes(ctx context.Context, conn *sql.Conn, tableName string) (i
 	return
 }
 
-func readForeignKeys(ctx context.Context, conn *sql.Conn, tableName string) (keys map[string]bool, err error) {
+func readForeignKeys(ctx context.Context, runner schemaQueryer, tableName string) (keys map[string]bool, err error) {
 	keys = make(map[string]bool)
 
 	var rows *sql.Rows
-	if rows, err = conn.QueryContext(ctx, "PRAGMA foreign_key_list("+quoteIdentifier(tableName)+")"); err != nil {
+	if rows, err = runner.QueryContext(ctx, "PRAGMA foreign_key_list("+quoteIdentifier(tableName)+")"); err != nil {
 		return
 	}
 	defer rows.Close()

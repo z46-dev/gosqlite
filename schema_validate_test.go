@@ -2,6 +2,7 @@ package gosqlite
 
 import (
 	"context"
+	"database/sql"
 	"reflect"
 	"testing"
 )
@@ -9,6 +10,12 @@ import (
 type schemaValidationRecord struct {
 	ID   int64  `gosqlite:"id,pKey"`
 	Name string `gosqlite:"name"`
+}
+
+type autoMigrateRollbackRecord struct {
+	ID    int64   `gosqlite:"id,pKey"`
+	Name  string  `gosqlite:"name"`
+	Added *string `gosqlite:"added"`
 }
 
 // TestCreateTableRejectsExistingSchemaMismatch ensures stale tables fail clearly.
@@ -81,5 +88,56 @@ func TestAssignJoinedUnsignedValuesRejectsOverflow(t *testing.T) {
 	}
 	if err = assignJoinedValue(destination, int64(256)); err == nil {
 		t.Fatal("expected overflowing input to fail unsigned conversion")
+	}
+}
+
+// TestAutoMigrateRollsBackAdditionsOnSchemaMismatch keeps failed changes atomic.
+func TestAutoMigrateRollsBackAdditionsOnSchemaMismatch(t *testing.T) {
+	var (
+		driver *Driver
+		err    error
+	)
+
+	if driver, err = Open(":memory:"); err != nil {
+		t.Fatal(err)
+	}
+
+	defer driver.Close()
+
+	if _, err = driver.db.ExecContext(context.Background(), `CREATE TABLE "autoMigrateRollbackRecord" ("id" INTEGER PRIMARY KEY, "name" INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err = AutoMigrate[autoMigrateRollbackRecord](context.Background(), driver); err == nil {
+		t.Fatal("expected existing column type mismatch to fail")
+	}
+
+	var (
+		rows        *sql.Rows
+		columnCount int
+	)
+	if rows, err = driver.db.QueryContext(context.Background(), `PRAGMA table_info("autoMigrateRollbackRecord")`); err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			sequence            int
+			name, typeName      string
+			notNull, primaryKey int
+			defaultValue        sql.NullString
+		)
+		if err = rows.Scan(&sequence, &name, &typeName, &notNull, &defaultValue, &primaryKey); err != nil {
+			t.Fatal(err)
+		}
+		columnCount++
+	}
+	if err = rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	if columnCount != 2 {
+		t.Fatalf("failed auto-migration left %d columns, expected 2", columnCount)
 	}
 }

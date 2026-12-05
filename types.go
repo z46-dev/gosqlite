@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"reflect"
+	"sync"
 )
 
 // Driver owns the SQLite connection pool used by tables.
 type Driver struct {
-	db *sql.DB
+	db         *sql.DB
+	schemaLock sync.Mutex
 }
 
 // Tx represents a database transaction.

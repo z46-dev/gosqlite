@@ -11,32 +11,7 @@ import (
 
 // CreateTable creates a table for T or returns its typed table handle.
 func CreateTable[T any](ctx context.Context, driver *Driver) (table *Table[T], err error) {
-	if driver == nil || driver.db == nil {
-		err = ErrDatabaseNotInitialized
-		return
-	}
-
-	var (
-		zero   T
-		typeOf reflect.Type = reflect.TypeOf(zero)
-	)
-
-	if typeOf == nil || typeOf.Kind() != reflect.Struct {
-		err = errors.New("table type must be a struct")
-		return
-	}
-
-	var tableName string = tableNameFor(typeOf)
-	table = &Table[T]{
-		driver: driver,
-		name:   tableName,
-		typeOf: typeOf,
-		byName: make(map[string]int),
-		key:    -1,
-	}
-
-	if err = table.readFields(); err != nil {
-		table = nil
+	if table, err = newTable[T](driver); err != nil {
 		return
 	}
 
@@ -62,6 +37,37 @@ func CreateTable[T any](ctx context.Context, driver *Driver) (table *Table[T], e
 	}
 
 	if err = validateTableSchema(ctx, conn, table); err != nil {
+		table = nil
+		return
+	}
+
+	return
+}
+
+// newTable builds validated table metadata without changing the database.
+func newTable[T any](driver *Driver) (table *Table[T], err error) {
+	if driver == nil || driver.db == nil {
+		err = ErrDatabaseNotInitialized
+		return
+	}
+
+	var (
+		zero   T
+		typeOf reflect.Type = reflect.TypeOf(zero)
+	)
+	if typeOf == nil || typeOf.Kind() != reflect.Struct {
+		err = errors.New("table type must be a struct")
+		return
+	}
+
+	table = &Table[T]{
+		driver: driver,
+		name:   tableNameFor(typeOf),
+		typeOf: typeOf,
+		byName: make(map[string]int),
+		key:    -1,
+	}
+	if err = table.readFields(); err != nil {
 		table = nil
 		return
 	}

@@ -163,6 +163,12 @@ if err = driver.Transaction(ctx, func(tx *gosqlite.Tx) (txerr error) {
 - **Schema constraints:** Describe primary keys, uniqueness, nullability, and foreign-key references with delete actions.
 - **Transactions:** Group related database operations so they commit or roll back together.
 
+## Migrations
+
+Use immutable, ordered `Migration` values with `driver.Migrate(ctx, migrations...)`. Each pending `Up` callback runs in its own transaction, and its version and name are recorded atomically; callbacks can use `tx.ExecContext` and `tx.QueryContext` for parameterized schema changes and backfills. Keep applied migrations in the list and add new versions instead of editing old ones; applied callback bodies are not checksummed. `CreateTable` verifies the struct schema but does not migrate it automatically.
+
+`AutoMigrate[T](ctx, driver)` creates a missing table or adds nullable pointer columns to an existing table, returning an `AutoMigrationReport`. It rejects required or constrained additions and any other schema mismatch; use explicit migrations for backfills, renames, drops, and type or constraint changes.
+
 ## Supported field types and tags
 
 | Go field type | SQLite type | Notes |

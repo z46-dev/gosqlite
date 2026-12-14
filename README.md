@@ -153,6 +153,8 @@ if err = driver.Transaction(ctx, func(tx *gosqlite.Tx) (txerr error) {
 }
 ```
 
+For whole-row updates, `Update(tx).Where(condition).SetRow(&row)` assigns every mapped non-primary-key field, including zero values and nil pointers. `SetRow` replaces earlier `Set` assignments, and a later `Set` overrides its field; updates still require an explicit `Where` condition.
+
 ## Core features
 
 - **Struct-backed tables:** Map Go structs and fields to SQLite tables and columns.

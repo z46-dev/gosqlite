@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"reflect"
 	"strings"
 )
 
@@ -16,9 +17,52 @@ func (q *UpdateQuery[T]) Where(condition Condition) (query *UpdateQuery[T]) {
 
 // Set assigns a value to a column in an update.
 func (q *UpdateQuery[T]) Set(column Column[T], value any) (query *UpdateQuery[T]) {
-	q.assignments = append(q.assignments, assignment{column: column, value: value})
+	q.set(column, value)
 	query = q
 	return
+}
+
+// SetRow assigns every non-primary-key field from a row to the update.
+func (q *UpdateQuery[T]) SetRow(value *T) (query *UpdateQuery[T]) {
+	if q == nil {
+		return
+	}
+
+	if q.table == nil {
+		q.err = ErrDatabaseNotInitialized
+		query = q
+		return
+	}
+
+	if value == nil {
+		q.err = errors.New("row to set must not be nil")
+		query = q
+		return
+	}
+
+	q.assignments = nil
+	var valueOf reflect.Value = reflect.ValueOf(value).Elem()
+	for index, field := range q.table.fields {
+		if field.primary {
+			continue
+		}
+
+		q.set(Column[T]{table: q.table, index: index, qualifier: q.table.name, identity: q.table}, valueOf.FieldByIndex(field.index).Interface())
+	}
+
+	query = q
+	return
+}
+
+func (q *UpdateQuery[T]) set(column Column[T], value any) {
+	for index, item := range q.assignments {
+		if existing, ok := item.column.(Column[T]); ok && existing.table == column.table && existing.index == column.index {
+			q.assignments[index].value = value
+			return
+		}
+	}
+
+	q.assignments = append(q.assignments, assignment{column: column, value: value})
 }
 
 // Where adds a predicate to a delete.
@@ -32,6 +76,11 @@ func (q *DeleteQuery[T]) Where(condition Condition) (query *DeleteQuery[T]) {
 func (q *UpdateQuery[T]) Exec(ctx context.Context) (rowsAffected int64, err error) {
 	if q == nil || q.table == nil || q.table.driver == nil || q.table.driver.db == nil {
 		err = ErrDatabaseNotInitialized
+		return
+	}
+
+	if q.err != nil {
+		err = q.err
 		return
 	}
 

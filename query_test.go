@@ -46,6 +46,66 @@ func TestValuesAreBound(t *testing.T) {
 	}
 }
 
+// TestSetRowUpdatesWholeStruct verifies row replacement includes zero and nil values.
+func TestSetRowUpdatesWholeStruct(t *testing.T) {
+	var (
+		driver *gosqlite.Driver
+		table  *gosqlite.Table[Profile]
+		id     gosqlite.Column[Profile]
+		bio    gosqlite.Column[Profile]
+		rows   []*Profile
+		err    error
+	)
+
+	if driver, err = gosqlite.Open(":memory:"); err != nil {
+		t.Fatal(err)
+	}
+
+	defer driver.Close()
+
+	if table, err = gosqlite.CreateTable[Profile](context.Background(), driver); err != nil {
+		t.Fatal(err)
+	}
+
+	if id, err = table.Column("ID"); err != nil {
+		t.Fatal(err)
+	}
+
+	if bio, err = table.Column("Bio"); err != nil {
+		t.Fatal(err)
+	}
+
+	var nickname string = "old nickname"
+	if err = table.Insert(context.Background(), nil, &Profile{ID: 1, UserID: 7, Bio: "old bio", Nickname: &nickname}); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		replacement Profile = Profile{ID: 1}
+		affected    int64
+	)
+
+	if affected, err = table.Update(nil).Where(id.Eq(replacement.ID)).Set(bio, "discarded").SetRow(&replacement).Set(bio, "explicit bio").Exec(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	if affected != 1 {
+		t.Fatalf("expected one row to update, got %d", affected)
+	}
+
+	if rows, err = table.Select().Where(id.Eq(1)).All(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(rows) != 1 || rows[0].ID != 1 || rows[0].UserID != 0 || rows[0].Bio != "explicit bio" || rows[0].Nickname != nil {
+		t.Fatalf("row replacement did not preserve the primary key and zero/nil fields: %#v", rows)
+	}
+
+	if _, err = table.Update(nil).Where(id.Eq(1)).SetRow(nil).Exec(context.Background()); err == nil {
+		t.Fatal("expected SetRow with a nil row to fail")
+	}
+}
+
 // TestWhereExpressions verifies grouped conditions and common SQL predicates.
 func TestWhereExpressions(t *testing.T) {
 	var (

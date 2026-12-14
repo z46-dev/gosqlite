@@ -136,6 +136,7 @@ type UpdateQuery[T any] struct {
 	tx          *Tx
 	conditions  []Condition
 	assignments []assignment
+	err         error
 }
 
 // DeleteQuery builds a DELETE statement for one table.

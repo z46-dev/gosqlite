@@ -218,6 +218,18 @@ func parseField(field reflect.StructField) (column tableField, skip bool, err er
 		return
 	}
 
+	column.gobEncoded = fieldUsesGob(field.Type)
+	if column.gobEncoded {
+		if err = validateGobType(field.Type); err != nil {
+			return
+		}
+	}
+
+	if column.gobEncoded && (column.primary || column.unique || column.foreignKey != nil) {
+		err = fmt.Errorf("gob-encoded field %s cannot be a key or foreign key", field.Name)
+		return
+	}
+
 	_, err = sqliteType(field.Type)
 	return
 }
@@ -281,6 +293,16 @@ func sqliteType(typeOf reflect.Type) (name string, err error) {
 	case reflect.Float32, reflect.Float64:
 		name = "REAL"
 	default:
+		if typeOf == timeType {
+			name = "DATETIME"
+			return
+		}
+
+		if typeOf == byteSliceType || implementsSQLCodec(typeOf) || fieldUsesGob(typeOf) {
+			name = "BLOB"
+			return
+		}
+
 		err = fmt.Errorf("unsupported Go field type %s", typeOf)
 	}
 

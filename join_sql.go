@@ -33,6 +33,11 @@ func (q *JoinedQuery[Result]) build() (statement string, args []any, err error) 
 			return
 		}
 
+		if leftField.gobEncoded || rightField.gobEncoded {
+			err = errors.New("gob-encoded columns cannot be used as join keys")
+			return
+		}
+
 		var joinType string = "INNER JOIN"
 		if join.left {
 			joinType = "LEFT JOIN"
@@ -85,6 +90,11 @@ func (q *JoinedQuery[Result]) build() (statement string, args []any, err error) 
 			)
 
 			if tableName, field, err = order.column.columnDetails(); err != nil {
+				return
+			}
+
+			if field.gobEncoded {
+				err = errors.New("gob-encoded columns cannot be used for ordering")
 				return
 			}
 

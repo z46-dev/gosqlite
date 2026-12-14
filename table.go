@@ -50,7 +50,13 @@ func (t *Table[T]) Insert(ctx context.Context, tx *Tx, value *T) (err error) {
 
 		columns = append(columns, quoteIdentifier(field.name))
 		placeholders = append(placeholders, "?")
-		args = append(args, fieldValue.Interface())
+
+		var encoded any
+		if encoded, err = encodeFieldValue(fieldValue.Interface(), field.typeOf); err != nil {
+			return
+		}
+
+		args = append(args, encoded)
 	}
 
 	var statement string

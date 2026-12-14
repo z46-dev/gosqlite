@@ -73,7 +73,12 @@ func (q *SelectQuery[T]) All(ctx context.Context) (results []*T, err error) {
 		)
 
 		for _, field := range q.table.fields {
-			destinations = append(destinations, valueOf.FieldByIndex(field.index).Addr().Interface())
+			var fieldValue reflect.Value = valueOf.FieldByIndex(field.index)
+			if field.gobEncoded {
+				destinations = append(destinations, &gobFieldScanner{destination: fieldValue})
+			} else {
+				destinations = append(destinations, fieldValue.Addr().Interface())
+			}
 		}
 
 		if err = rows.Scan(destinations...); err != nil {
@@ -155,6 +160,11 @@ func (q *SelectQuery[T]) build() (statement string, args []any, err error) {
 
 			if tableName != q.table.name {
 				err = errors.New("ordering column belongs to another table")
+				return
+			}
+
+			if field.gobEncoded {
+				err = errors.New("gob-encoded columns cannot be used for ordering")
 				return
 			}
 

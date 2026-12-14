@@ -67,6 +67,21 @@ func buildCondition(condition Condition, columnSQL func(columnRef) (string, erro
 		return
 	}
 
+	if condition.column == nil {
+		err = errors.New("condition requires a column")
+		return
+	}
+
+	var field tableField
+	if _, field, err = condition.column.columnDetails(); err != nil {
+		return
+	}
+
+	if field.gobEncoded {
+		err = errors.New("gob-encoded columns cannot be used in conditions")
+		return
+	}
+
 	switch condition.operator {
 	case "IS NULL", "IS NOT NULL":
 		statement = column + " " + condition.operator

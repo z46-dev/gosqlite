@@ -40,6 +40,7 @@ type tableField struct {
 	name       string
 	index      []int
 	typeOf     reflect.Type
+	gobEncoded bool
 	primary    bool
 	autoIncr   bool
 	unique     bool

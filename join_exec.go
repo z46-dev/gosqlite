@@ -197,6 +197,11 @@ func resultFieldIndex(resultType reflect.Type, source joinedSource) (index int, 
 }
 
 func assignJoinedValue(destination reflect.Value, value any) (err error) {
+	if fieldUsesGob(destination.Type()) {
+		err = decodeGobField(destination, value)
+		return
+	}
+
 	if destination.Kind() == reflect.Pointer {
 		if value == nil {
 			destination.SetZero()

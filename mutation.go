@@ -102,7 +102,12 @@ func (q *UpdateQuery[T]) Exec(ctx context.Context) (rowsAffected int64, err erro
 	for _, item := range q.assignments {
 		if column, ok := item.column.(Column[T]); ok && column.table == q.table {
 			setClauses = append(setClauses, quoteIdentifier(q.table.fields[column.index].name)+" = ?")
-			args = append(args, item.value)
+			var encoded any
+			if encoded, err = encodeFieldValue(item.value, q.table.fields[column.index].typeOf); err != nil {
+				return
+			}
+
+			args = append(args, encoded)
 		} else {
 			err = errors.New("update column belongs to another table")
 			return

@@ -180,9 +180,13 @@ Use immutable, ordered `Migration` values with `driver.Migrate(ctx, migrations..
 | `int`, `int8`–`int64` | `INTEGER` | SQLite integers are signed 64-bit values. |
 | `uint`, `uint8`–`uint64` | `INTEGER` | Values above `math.MaxInt64` cannot be stored. |
 | `float32`, `float64` | `REAL` | Named types with these underlying kinds are supported. |
+| `time.Time` | `DATETIME` | Uses the database driver's native time encoding. |
+| `[]byte` | `BLOB` | Stored directly without gob encoding. |
+| Type implementing `driver.Valuer` and `sql.Scanner` | Driver-selected | Uses the type's SQL conversion methods. |
+| Struct, map, slice, or array | `BLOB` | Encoded and decoded with Go's `encoding/gob`. |
 | Pointer to a supported type | Same as pointed-to type | `nil` stores `NULL`; non-nil stores the pointed-to value. |
 
-Nested pointers, structs, slices, arrays, and maps are unsupported. Non-pointer zero values are stored as SQL values, except a zero auto-increment key is omitted; use a pointer for nullable values and `notNull` for required columns. Reading SQL `NULL` into a non-pointer field returns an error.
+Gob-backed fields are opaque values: they can be inserted, selected, and updated, but cannot be used in conditions, ordering, joins, or keys. Gob only encodes exported struct fields; interface fields need their concrete types registered with `gob.Register`. Types gob cannot encode, such as channels and functions, are rejected. Non-pointer zero values are stored as SQL values, except a zero auto-increment key is omitted; use a pointer for nullable values and `notNull` for required columns. Reading SQL `NULL` into a non-pointer field returns an error.
 
 | Tag | Effect |
 | --- | --- |

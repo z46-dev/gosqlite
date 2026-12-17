@@ -169,7 +169,7 @@ For whole-row updates, `Update(tx).Where(condition).SetRow(&row)` assigns every 
 
 Use immutable, ordered `Migration` values with `driver.Migrate(ctx, migrations...)`. Each pending `Up` callback runs in its own transaction, and its version and name are recorded atomically; callbacks can use `tx.ExecContext` and `tx.QueryContext` for parameterized schema changes and backfills. Keep applied migrations in the list and add new versions instead of editing old ones; applied callback bodies are not checksummed. `CreateTable` verifies the struct schema but does not migrate it automatically.
 
-`AutoMigrate[T](ctx, driver)` creates a missing table or adds nullable pointer columns to an existing table, returning an `AutoMigrationReport`. It rejects required or constrained additions and any other schema mismatch; use explicit migrations for backfills, renames, drops, and type or constraint changes.
+`driver.CreateAutoMigrationStrategy(ctx, User{}, Order{})` inspects the database and returns a strategy plus an `AutoMigrationReport` for all supplied row structs. The report lists tables to create, nullable pointer columns to add, unmanaged existing tables, and changes that need manual migrations. Review the report, then accept the safe plan with `driver.ApplyAutoMigrationStrategy(ctx, strategy)`; discard the strategy to reject it. Applying is atomic and is blocked when the report contains manual migration issues. Unmanaged tables are preserved. After running explicit migrations for reported issues, create a fresh strategy. The older `AutoMigrate[T]` helper remains available for planning and immediately applying one table.
 
 ## Supported field types and tags
 

@@ -2,93 +2,46 @@ package gosqlite
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"reflect"
-	"sort"
 )
 
-// AutoMigrationReport describes additive schema changes applied by AutoMigrate.
+// AutoMigrationReport describes proposed changes and any manual migration requirements.
 type AutoMigrationReport struct {
-	Table        string
-	Created      bool
-	AddedColumns []string
+	Table            string
+	Created          bool
+	AddedColumns     []string
+	Tables           []AutoMigrationTableReport
+	UnmanagedTables  []string
+	ManualMigrations []AutoMigrationIssue
 }
 
-// AutoMigrate creates a missing table or adds only nullable pointer columns.
+// AutoMigrate plans and immediately applies safe changes for one table.
 func AutoMigrate[T any](ctx context.Context, driver *Driver) (table *Table[T], report AutoMigrationReport, err error) {
 	if table, err = newTable[T](driver); err != nil {
 		return
 	}
 
-	report.Table = table.name
-	driver.schemaLock.Lock()
-	defer driver.schemaLock.Unlock()
+	var (
+		model    T
+		strategy *AutoMigrationStrategy
+	)
 
-	err = driver.Transaction(ctx, func(tx *Tx) (txErr error) {
-		var columns map[string]tableColumnSchema
-		if columns, txErr = readTableColumns(ctx, tx, table.name); txErr != nil {
-			return
-		}
-
-		if len(columns) == 0 {
-			var statement string
-			if statement, txErr = table.createStatement(); txErr != nil {
-				return
-			}
-
-			if _, txErr = tx.ExecContext(ctx, statement); txErr != nil {
-				return
-			}
-
-			report.Created = true
-		} else {
-			var expectedColumns map[string]bool = make(map[string]bool, len(table.fields))
-			for _, field := range table.fields {
-				expectedColumns[field.name] = true
-			}
-
-			for name := range columns {
-				if !expectedColumns[name] {
-					txErr = fmt.Errorf("existing table %q has unknown column %q; use an explicit migration to remove or rename it", table.name, name)
-					return
-				}
-			}
-
-			for _, field := range table.fields {
-				if _, exists := columns[field.name]; exists {
-					continue
-				}
-
-				if !isSafeAutoMigrationAddition(field) {
-					txErr = fmt.Errorf("column %q cannot be added automatically; use an explicit migration for required or constrained columns", field.name)
-					return
-				}
-
-				var columnType string
-				if columnType, txErr = sqliteType(field.typeOf); txErr != nil {
-					return
-				}
-
-				var statement string = "ALTER TABLE " + quoteIdentifier(table.name) + " ADD COLUMN " + quoteIdentifier(field.name) + " " + columnType
-				if _, txErr = tx.ExecContext(ctx, statement); txErr != nil {
-					return
-				}
-
-				report.AddedColumns = append(report.AddedColumns, field.name)
-			}
-		}
-
-		txErr = validateTableSchema(ctx, tx, table)
-		return
-	})
-
-	if err != nil {
+	if strategy, report, err = driver.CreateAutoMigrationStrategy(ctx, model); err != nil {
 		table = nil
-		report = AutoMigrationReport{}
 		return
 	}
 
-	sort.Strings(report.AddedColumns)
+	if !report.CanApply() {
+		err = errors.New("auto-migration requires an explicit migration")
+		table = nil
+		return
+	}
+
+	if err = driver.ApplyAutoMigrationStrategy(ctx, strategy); err != nil {
+		table = nil
+	}
+
 	return
 }
 

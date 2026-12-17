@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"testing"
+	"time"
 
 	"github.com/z46-dev/gosqlite"
 )
@@ -17,7 +18,7 @@ type autoMigrateRecord struct {
 type autoMigrateUnsafe struct {
 	ID   int64  `gosqlite:"id,pKey"`
 	Name string `gosqlite:"name"`
-	Age  int64  `gosqlite:"age"`
+	Age  int64  `gosqlite:"age,notNull"`
 }
 
 type autoStrategyExisting struct {
@@ -33,7 +34,13 @@ type autoStrategyNew struct {
 type autoStrategyManual struct {
 	ID   int64  `gosqlite:"id,pKey"`
 	Name string `gosqlite:"name"`
-	Age  int64  `gosqlite:"age"`
+	Age  int64  `gosqlite:"age,notNull"`
+}
+
+type autoMigrateTimeRecord struct {
+	ID        int64     `gosqlite:"id,pKey"`
+	Name      string    `gosqlite:"name"`
+	CreatedAt time.Time `gosqlite:"created_at"`
 }
 
 // TestAutoMigrateAddsNullableColumnsPreservingRows verifies safe additive updates.
@@ -286,5 +293,57 @@ func TestAutoMigrationStrategyRejectsStalePlans(t *testing.T) {
 
 	if err = driver.ApplyAutoMigrationStrategy(context.Background(), strategy); err == nil {
 		t.Fatal("expected schema drift to reject the stale strategy")
+	}
+}
+
+// TestAutoMigrationAddsTimeValue verifies old rows receive the zero time value.
+func TestAutoMigrationAddsTimeValue(t *testing.T) {
+	var (
+		driver   *gosqlite.Driver
+		strategy *gosqlite.AutoMigrationStrategy
+		report   gosqlite.AutoMigrationReport
+		table    *gosqlite.Table[autoMigrateTimeRecord]
+		rows     []*autoMigrateTimeRecord
+		err      error
+	)
+
+	if driver, err = gosqlite.Open(":memory:"); err != nil {
+		t.Fatal(err)
+	}
+
+	defer driver.Close()
+
+	if err = driver.Transaction(context.Background(), func(tx *gosqlite.Tx) (txErr error) {
+		if _, txErr = tx.ExecContext(context.Background(), `CREATE TABLE "autoMigrateTimeRecord" ("id" INTEGER PRIMARY KEY, "name" TEXT)`); txErr != nil {
+			return
+		}
+		_, txErr = tx.ExecContext(context.Background(), `INSERT INTO "autoMigrateTimeRecord" ("id", "name") VALUES (?, ?)`, 1, "existing")
+		return
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if strategy, report, err = driver.CreateAutoMigrationStrategy(context.Background(), autoMigrateTimeRecord{}); err != nil {
+		t.Fatal(err)
+	}
+
+	if !report.CanApply() || len(report.ManualMigrations) != 0 || len(report.Tables) != 1 || len(report.Tables[0].AddedColumns) != 1 || report.Tables[0].AddedColumns[0] != "created_at" {
+		t.Fatalf("time.Time addition should be safe: %#v", report)
+	}
+
+	if err = driver.ApplyAutoMigrationStrategy(context.Background(), strategy); err != nil {
+		t.Fatal(err)
+	}
+
+	if table, err = gosqlite.CreateTable[autoMigrateTimeRecord](context.Background(), driver); err != nil {
+		t.Fatal(err)
+	}
+
+	if rows, err = table.Select().All(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(rows) != 1 || rows[0].Name != "existing" || !rows[0].CreatedAt.IsZero() {
+		t.Fatalf("old row did not receive the zero time value: %#v", rows)
 	}
 }

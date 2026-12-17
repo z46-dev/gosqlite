@@ -3,11 +3,15 @@ package gosqlite
 import (
 	"context"
 	"database/sql"
+	sqldriver "database/sql/driver"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // AutoMigrationTableReport describes the planned changes for one managed table.
@@ -263,6 +267,15 @@ func (d *Driver) ApplyAutoMigrationStrategy(ctx context.Context, strategy *AutoM
 				}
 
 				var statement string = "ALTER TABLE " + quoteIdentifier(change.table.name) + " ADD COLUMN " + quoteIdentifier(field.name) + " " + columnType
+				if field.typeOf.Kind() != reflect.Pointer {
+					var defaultValue string
+					if defaultValue, txErr = autoMigrationDefault(field); txErr != nil {
+						return
+					}
+
+					statement += " DEFAULT " + defaultValue
+				}
+
 				if _, txErr = tx.ExecContext(ctx, statement); txErr != nil {
 					txErr = fmt.Errorf("add %s.%s: %w", change.table.name, field.name, txErr)
 					return
@@ -406,6 +419,56 @@ func cloneAutoMigrationReport(report AutoMigrationReport) (cloned AutoMigrationR
 	cloned.Tables = append([]AutoMigrationTableReport(nil), report.Tables...)
 	for index := range cloned.Tables {
 		cloned.Tables[index].AddedColumns = append([]string(nil), report.Tables[index].AddedColumns...)
+	}
+
+	return
+}
+
+// autoMigrationDefault returns a SQL literal for an unconstrained field's Go zero value.
+func autoMigrationDefault(field tableField) (literal string, err error) {
+	var value any = reflect.Zero(field.typeOf).Interface()
+	if value, err = encodeFieldValue(value, field.typeOf); err != nil {
+		return
+	}
+
+	if valuer, ok := value.(sqldriver.Valuer); ok {
+		if value, err = valuer.Value(); err != nil {
+			err = fmt.Errorf("get SQL zero value for field %q: %w", field.name, err)
+			return
+		}
+	}
+
+	var converted sqldriver.Value
+	if converted, err = sqldriver.DefaultParameterConverter.ConvertValue(value); err != nil {
+		err = fmt.Errorf("convert zero value for field %q: %w", field.name, err)
+		return
+	}
+
+	switch typed := converted.(type) {
+	case nil:
+		literal = "NULL"
+	case int64:
+		literal = strconv.FormatInt(typed, 10)
+	case float64:
+		literal = strconv.FormatFloat(typed, 'g', -1, 64)
+	case bool:
+		if typed {
+			literal = "1"
+		} else {
+			literal = "0"
+		}
+	case []byte:
+		if typed == nil {
+			literal = "NULL"
+		} else {
+			literal = "X'" + hex.EncodeToString(typed) + "'"
+		}
+	case string:
+		literal = "'" + strings.ReplaceAll(typed, "'", "''") + "'"
+	case time.Time:
+		literal = "'" + strings.ReplaceAll(typed.String(), "'", "''") + "'"
+	default:
+		err = fmt.Errorf("field %q has unsupported zero-value SQL type %T", field.name, converted)
 	}
 
 	return

@@ -46,6 +46,18 @@ func AutoMigrate[T any](ctx context.Context, driver *Driver) (table *Table[T], r
 }
 
 func isSafeAutoMigrationAddition(field tableField) (safe bool) {
-	safe = field.typeOf.Kind() == reflect.Pointer && !field.primary && !field.autoIncr && !field.unique && !field.notNull && field.foreignKey == nil
+	if field.primary || field.autoIncr || field.unique || field.notNull || field.foreignKey != nil {
+		return
+	}
+
+	if field.typeOf.Kind() == reflect.Pointer {
+		safe = true
+		return
+	}
+
+	if _, err := autoMigrationDefault(field); err == nil {
+		safe = true
+	}
+
 	return
 }
